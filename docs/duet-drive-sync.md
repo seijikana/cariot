@@ -44,7 +44,7 @@
    scope = drive.file
    token = <手順3で出たJSON>
    ```
-5. Pi Zero に rclone を入れる（`sudo apt install rclone`）。cariot を再起動すると「rclone で Googleドライブへ送信する」とログに出る
+5. Pi Zero に rclone を置く。sudo 不要なら Pi 5 の `/usr/bin/rclone`（同じ aarch64）を Pi Zero の `/home/pi/cariot/bin/rclone` にコピーして chmod 755（`sudo apt install rclone` でもよい）。cariot を再起動すると「rclone で Googleドライブへ送信する」とログに出る
 
 ### 予備: OAuth を直接使う方式
 rclone.conf が無く `secrets/drive_oauth.json` がある場合だけ使う。Google Cloud で OAuth クライアントを作り、
