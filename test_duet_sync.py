@@ -71,4 +71,39 @@ try:
 except OSError:
     pass
 assert duet_store.get_state("cursors")["event"] == 1
+# rclone で送る場合（Pi 5 の番組表と同じ方式）
+store = {}
+rcalls = []
+def fake_rclone(*args, data=None, timeout=300):
+    rcalls.append(args)
+    op = args[0]
+    if op == "rcat":
+        store[args[1]] = data
+    elif op == "deletefile":
+        if args[1] not in store:
+            raise RuntimeError("rclone deletefile failed: object not found")
+        del store[args[1]]
+    elif op == "lsf":
+        pre = args[-1].split(":", 1)[1] + "/"
+        return "".join(sorted({k.split(":", 1)[1][len(pre):].split("/")[0] + "/\n"
+                               for k in store if k.split(":", 1)[1].startswith(pre)})).encode()
+    elif op == "purge":
+        for k in [k for k in store if k.startswith(args[1] + "/")]:
+            del store[k]
+    return b""
+drive_sync._rclone = fake_rclone
+drive_sync.MODE["value"] = "rclone"
+duet_store.add_event("refuel", {"odo_km": 50400, "liters": 40.0, "full": True})
+store["cariot:cariot/images/2000-01-01/1200.jpg"] = b"old"
+duet_store.set_state("image", {"last": 0, "latest": None})
+drive_sync.sync_once(lambda: live, lambda: (b"\xff\xd8new", time.time() + 5))
+assert duet_store.get_state("cursors")["event"] >= 2, "rcloneでもカーソルが進む"
+assert "cariot:cariot/latest.json" in store
+assert any(k.startswith("cariot:cariot/batches/") for k in store)
+assert any(k.startswith("cariot:cariot/images/") and k.endswith(".jpg") and "2000" not in k for k in store)
+drive_sync._remove("cariot/batches/nothing.jsonl")   # 無いファイルの削除はエラーにしない
+drive_sync._prune_image_dirs("2001-01-01")
+assert "cariot:cariot/images/2000-01-01/1200.jpg" not in store, "古い画像フォルダを消す"
+assert any("/images/" in k for k in store), "新しい画像は残す"
+
 print("pi sync tests OK")

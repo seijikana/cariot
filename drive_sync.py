@@ -10,12 +10,16 @@
   cariot/days/<YYYY-MM-DD>.jsonl  前日分をまとめた日ファイル（翌日0:10に作り、当日バッチは消す）
   cariot/images/<YYYY-MM-DD>/<HHMM>.jpg    カメラ画像
 
-秘密情報（OAuthのclient_id/secret/refresh_token）は SECRETS_PATH の JSON に置く。
-リポジトリには絶対に入れない（setup/ の .gitignore 対象）。
+送り方は2通り。どちらも秘密情報は secrets/ に置き、リポジトリには絶対に入れない（.gitignore 対象）。
+  rclone（既定）: RCLONE_CONFIG の rclone.conf にあるリモート RCLONE_REMOTE（drive, scope=drive.file）を使う。
+                  Pi 5 の番組表(tv-epg)と同じ方式。鍵は `rclone authorize` で作る（docs/duet-drive-sync.md）。
+  OAuth直接     : rclone.conf が無く SECRETS_PATH の JSON（client_id/secret/refresh_token）がある場合だけ使う。
 """
 import json
 import logging
 import os
+import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -35,6 +39,9 @@ SYNC_INTERVAL_S = getattr(config, "DUET_SYNC_INTERVAL_S", 900)     # 15分ごと
 IMAGE_INTERVAL_S = getattr(config, "DUET_IMAGE_INTERVAL_S", 1800)  # 画像は30分ごと（0で送らない）
 IMAGE_KEEP_DAYS = getattr(config, "DUET_IMAGE_KEEP_DAYS", 30)
 LOCAL_DAY_DIR = getattr(config, "DUET_LOCAL_DAY_DIR", "/mnt/storage/duet_days")
+RCLONE_REMOTE = getattr(config, "DUET_RCLONE_REMOTE", "cariot")
+RCLONE_CONFIG = getattr(config, "DUET_RCLONE_CONFIG", "/home/pi/cariot/secrets/rclone.conf")
+MODE = {"value": None}   # "rclone" / "oauth"（start() で決める）
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/drive/v3/files"
@@ -116,6 +123,9 @@ def _folder(path: str) -> str:
 
 def _put_named(path: str, data: bytes, mime="application/json"):
     """同じ名前のファイルを上書き（初回だけ作る）。"""
+    if _is_rclone():
+        _rclone("rcat", _r(path), data=data)
+        return
     ids = duet_store.get_state("drive_ids", {})
     if path in ids:
         try:
@@ -131,6 +141,64 @@ def _put_named(path: str, data: bytes, mime="application/json"):
     duet_store.set_state("drive_ids", ids)
 
 
+# ---------------------------------------------------------------- rclone 経由
+def _rclone(*args, data: bytes = None, timeout=300) -> bytes:
+    cmd = ["rclone", "--config", RCLONE_CONFIG, "--retries", "1", "--low-level-retries", "3",
+           "--contimeout", "30s", "--timeout", "120s", *args]
+    r = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f"rclone {args[0]} failed: {r.stderr.decode(errors='replace')[-200:]}")
+    return r.stdout
+
+
+def _r(path: str) -> str:
+    return f"{RCLONE_REMOTE}:{path}"
+
+
+def _is_rclone() -> bool:
+    return MODE["value"] == "rclone"
+
+
+# ---------------------------------------------------------------- 送り方に依らない操作
+def _put_new(path: str, data: bytes, mime: str) -> str:
+    """新しいファイルを置き、あとで消すときの参照（rcloneはパス、OAuthはID）を返す。"""
+    if _is_rclone():
+        _rclone("rcat", _r(path), data=data)
+        return path
+    folder, name = path.rsplit("/", 1)
+    return _create(name, _folder(folder), data, mime)
+
+
+def _remove(ref: str):
+    if _is_rclone():
+        try:
+            _rclone("deletefile", _r(ref))
+        except RuntimeError as e:
+            if "not found" not in str(e).lower():
+                raise
+        return
+    _delete(ref)
+
+
+def _prune_image_dirs(cutoff: str):
+    if _is_rclone():
+        try:
+            names = _rclone("lsf", "--dirs-only", _r(f"{ROOT_NAME}/images")).decode().split()
+        except RuntimeError as e:
+            if "not found" in str(e).lower():
+                return
+            raise
+        for n in names:
+            if n.rstrip("/") < cutoff:
+                _rclone("purge", _r(f"{ROOT_NAME}/images/{n.rstrip('/')}"))
+        return
+    ids = duet_store.get_state("drive_ids", {})
+    for path in [p for p in ids if p.startswith(f"{ROOT_NAME}/images/")]:
+        if path.rsplit("/", 1)[-1] < cutoff:
+            _delete(ids.pop(path))
+    duet_store.set_state("drive_ids", ids)
+
+
 # ---------------------------------------------------------------- 1回分の送信
 def sync_once(get_live_status=None, get_snapshot=None):
     root = ROOT_NAME
@@ -143,7 +211,7 @@ def sync_once(get_live_status=None, get_snapshot=None):
         body = ("\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in records)
                 + "\n").encode()
         name = datetime.now().strftime("%Y%m%d-%H%M%S") + ".jsonl"
-        fid = _create(name, _folder(f"{root}/batches"), body, "text/plain")
+        fid = _put_new(f"{root}/batches/{name}", body, "text/plain")
         pending = duet_store.get_state("batch_ids", [])
         pending.append({"id": fid, "name": name})
         duet_store.set_state("batch_ids", pending)
@@ -170,8 +238,7 @@ def sync_once(get_live_status=None, get_snapshot=None):
         jpeg, captured_at = get_snapshot()   # 呼ぶと撮影ループも起きる（次回分が撮れる）
         if jpeg and captured_at and captured_at > img_state["last"]:
             d = datetime.fromtimestamp(captured_at)
-            fid = _create(d.strftime("%H%M") + ".jpg",
-                          _folder(f"{root}/images/{d:%Y-%m-%d}"), jpeg, "image/jpeg")
+            fid = _put_new(f"{root}/images/{d:%Y-%m-%d}/{d:%H%M}.jpg", jpeg, "image/jpeg")
             img_state = {"last": captured_at, "latest": {"id": fid, "ts": captured_at}}
             duet_store.set_state("image", img_state)
     latest["image"] = img_state.get("latest")
@@ -207,23 +274,25 @@ def compact_previous_days():
     for b in duet_store.get_state("batch_ids", []):
         bday = f"{b['name'][:4]}-{b['name'][4:6]}-{b['name'][6:8]}"
         if bday in done:
-            _delete(b["id"])
+            _remove(b["id"])
         else:
             keep.append(b)
     duet_store.set_state("batch_ids", keep)
     # 古い画像フォルダを消す
     cutoff = (datetime.now() - timedelta(days=IMAGE_KEEP_DAYS)).strftime("%Y-%m-%d")
-    ids = duet_store.get_state("drive_ids", {})
-    for path in [p for p in ids if p.startswith(f"{ROOT_NAME}/images/")]:
-        if path.rsplit("/", 1)[-1] < cutoff:
-            _delete(ids.pop(path))
-    duet_store.set_state("drive_ids", ids)
+    _prune_image_dirs(cutoff)
 
 
 def start(shutdown: threading.Event, get_live_status=None, get_snapshot=None):
-    if not os.path.exists(SECRETS_PATH):
-        logger.warning("drive_sync: %s が無いので送信しない（ローカル記録は続ける）", SECRETS_PATH)
+    if os.path.exists(RCLONE_CONFIG) and shutil.which("rclone"):
+        MODE["value"] = "rclone"
+    elif os.path.exists(SECRETS_PATH):
+        MODE["value"] = "oauth"
+    else:
+        logger.warning("drive_sync: %s（rclone）も %s も無いので送信しない（ローカル記録は続ける）",
+                       RCLONE_CONFIG, SECRETS_PATH)
         return None
+    logger.info("drive_sync: %s で Googleドライブへ送信する", MODE["value"])
 
     def loop():
         last_compact = ""

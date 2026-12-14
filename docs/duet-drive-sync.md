@@ -32,11 +32,23 @@
 満タン法：前回満タン〜今回満タンの距離 ÷ その間に入れた量の合計（途中の継ぎ足しも含む）。
 距離は GPS 軌跡（トンネル等の途切れは10分以内なら直線で補う、時速200km超の飛びは除外）。オドメーターが両端にあればそちらを優先。
 
-## ユーザー側の作業（OKをもらってから）
-1. Google Cloud でプロジェクトと「デスクトップアプリ」の OAuth クライアントを作成、スコープは drive.file。テスト中のままだと refresh_token が7日で切れるので「本番」にする（drive.file は審査不要の範囲）
-2. 自宅PCで `python3 tools/get_drive_token.py client_secret.json drive_oauth.json`
-3. drive_oauth.json を Pi Zero の `/home/pi/cariot/secrets/` へコピー（chmod 600）。GitHub やチャットには貼らない
-4. cariot に変更を反映して `sudo systemctl restart cariot`
+## 鍵の作り方（既定: rclone、Pi 5 の番組表と同じ方式）
+権限は drive.file（rclone が作ったファイルだけ触れる）。番組表とは別の、cariot 専用の鍵を作る。
+1. Pi 5 で `rclone authorize "drive" '{"scope":"drive.file"}' --auth-no-open-browser` を実行（待ち受けたままにする）
+2. 表示されたURLをスマホかPCで開き、Googleにサインインして許可する
+3. 許可後に「127.0.0.1:53682 に接続できない」ページが出たら、そのアドレスバーのURLを Pi 5 上で `curl '<URL>'` に渡す（Pi 5 の rclone が受け取る）
+4. 表示されたトークンを Pi Zero の `/home/pi/cariot/secrets/rclone.conf` に書く（chmod 600、pi 所有。トークンはGitHubやチャットに貼らない）
+   ```
+   [cariot]
+   type = drive
+   scope = drive.file
+   token = <手順3で出たJSON>
+   ```
+5. Pi Zero に rclone を入れる（`sudo apt install rclone`）。cariot を再起動すると「rclone で Googleドライブへ送信する」とログに出る
+
+### 予備: OAuth を直接使う方式
+rclone.conf が無く `secrets/drive_oauth.json` がある場合だけ使う。Google Cloud で OAuth クライアントを作り、
+`python3 tools/get_drive_token.py client_secret.json drive_oauth.json` で作る。
 
 ## 確認済み / 未確認
 - 確認済み: Pi 側の保存・送信ロジック（偽のドライブ相手、tests/test_pi_sync.py）、集計（架空3週間分）
