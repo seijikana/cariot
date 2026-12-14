@@ -19,6 +19,9 @@ import camera as camera_module
 import gps_monitor
 import webui
 import wifi_manager
+import duet_store
+import drive_sync
+import obd_source
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,6 +80,7 @@ def main():
 
     settings_store.load()
     history_store.init_db()
+    duet_store.init_db()
 
     tracer = tracer_module.create_tracer()
 
@@ -94,6 +98,10 @@ def main():
 
     gps_monitor.start(_shutdown)
     camera_module.start(_shutdown)
+    # Duet連携: GPS軌跡の記録・Googleドライブへの直接送信・OBD（既定オフ）
+    duet_store.start_gps_logger(_shutdown, gps_monitor.get_status)
+    drive_sync.start(_shutdown, webui.get_status, camera_module.get_snapshot)
+    obd_source.start(_shutdown, getattr(config, "DUET_OBD_ENABLED", False))
     logger.info("GPS monitor and camera snapshot threads started")
 
     # APモード自動起動は無効化（車載HDMI+マウスで手動Wi-Fi設定する運用のため不要。

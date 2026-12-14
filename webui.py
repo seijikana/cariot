@@ -1344,3 +1344,7 @@ def download(filepath):
         os.path.basename(target),
         as_attachment=True,
     )
+
+
+import duet_webui  # noqa: E402  給油・オイル交換の記録画面 /log
+duet_webui.register(app, auth)
