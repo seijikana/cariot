@@ -41,6 +41,9 @@ IMAGE_KEEP_DAYS = getattr(config, "DUET_IMAGE_KEEP_DAYS", 30)
 LOCAL_DAY_DIR = getattr(config, "DUET_LOCAL_DAY_DIR", "/mnt/storage/duet_days")
 RCLONE_REMOTE = getattr(config, "DUET_RCLONE_REMOTE", "cariot")
 RCLONE_CONFIG = getattr(config, "DUET_RCLONE_CONFIG", "/home/pi/cariot/secrets/rclone.conf")
+# rclone 本体。cariot/bin/rclone があればそれを使う（sudo なしで置ける）。無ければ PATH の rclone
+RCLONE_BIN = getattr(config, "DUET_RCLONE_BIN",
+                     os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "rclone"))
 MODE = {"value": None}   # "rclone" / "oauth"（start() で決める）
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -143,12 +146,18 @@ def _put_named(path: str, data: bytes, mime="application/json"):
 
 # ---------------------------------------------------------------- rclone 経由
 def _rclone(*args, data: bytes = None, timeout=300) -> bytes:
-    cmd = ["rclone", "--config", RCLONE_CONFIG, "--retries", "1", "--low-level-retries", "3",
+    cmd = [_rclone_bin(), "--config", RCLONE_CONFIG, "--retries", "1", "--low-level-retries", "3",
            "--contimeout", "30s", "--timeout", "120s", *args]
     r = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError(f"rclone {args[0]} failed: {r.stderr.decode(errors='replace')[-200:]}")
     return r.stdout
+
+
+def _rclone_bin() -> str:
+    if os.path.isfile(RCLONE_BIN) and os.access(RCLONE_BIN, os.X_OK):
+        return RCLONE_BIN
+    return shutil.which("rclone") or "rclone"
 
 
 def _r(path: str) -> str:
@@ -284,7 +293,8 @@ def compact_previous_days():
 
 
 def start(shutdown: threading.Event, get_live_status=None, get_snapshot=None):
-    if os.path.exists(RCLONE_CONFIG) and shutil.which("rclone"):
+    has_rclone = (os.path.isfile(RCLONE_BIN) and os.access(RCLONE_BIN, os.X_OK)) or shutil.which("rclone")
+    if os.path.exists(RCLONE_CONFIG) and has_rclone:
         MODE["value"] = "rclone"
     elif os.path.exists(SECRETS_PATH):
         MODE["value"] = "oauth"

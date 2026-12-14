@@ -45,3 +45,5 @@ desktop.ini
 *.db
 *.db-shm
 *.db-wal
+
+bin/rclone
