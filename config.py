@@ -120,3 +120,16 @@ AP_SSID     = "CarIoT-AP"
 AP_PASSWORD = ""             # 空文字 = オープンネットワーク（パスワードなし）
 AP_IP       = "192.168.1.1" # APモード時のRaspi IPアドレス
 AP_WAIT_SEC = 60             # 未接続からAPモード起動までの秒数
+
+# ============================================================
+# Duet連携（Googleドライブへ直接送信・GPS軌跡・給油記録）
+# ============================================================
+DUET_DRIVE_SECRETS      = "/home/pi/cariot/secrets/drive_oauth.json"  # 無ければ送信しない
+DUET_DRIVE_ROOT         = "cariot"   # ドライブ上のフォルダ名
+DUET_SYNC_INTERVAL_S    = 900        # 送信間隔（秒）
+DUET_IMAGE_INTERVAL_S   = 1800       # 画像を送る間隔（秒、0で送らない）
+DUET_IMAGE_KEEP_DAYS    = 30         # ドライブに画像を残す日数
+DUET_LOCAL_DAY_DIR      = "/mnt/storage/duet_days"
+DUET_GPS_MOVING_INTERVAL_S = 5       # 走行中のGPS記録間隔
+DUET_GPS_PARKED_INTERVAL_S = 600     # 停車中のGPS記録間隔
+DUET_OBD_ENABLED        = False      # OBDアダプターを付けたら True

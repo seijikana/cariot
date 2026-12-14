@@ -3,6 +3,9 @@ settings.json
 *.env
 .env*
 secrets.py
+secrets/
+drive_oauth.json
+client_secret*.json
 
 # Python
 __pycache__/
