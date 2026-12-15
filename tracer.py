@@ -93,13 +93,16 @@ class TracerModbus:
         self._stopped = False
         # 起動時に全パラメータブロックを保存（復元用）
         r = self._c.read_holding_registers(0x9000, count=15, device_id=config.TRACER_SLAVE_ID)
-        if r.isError():
-            raise IOError("Cannot read 0x9000 parameter block")
-        self._orig_params = list(r.registers)
+        regs = [] if r.isError() else list(getattr(r, "registers", None) or [])
+        if len(regs) < 15:
+            self._c.close()
+            raise IOError(f"Cannot read 0x9000 parameter block ({len(regs)}/15 registers)")
+        self._orig_params = regs[:15]
 
         # Boost充電タイマー（0x906C）を保存
         rd = self._c.read_holding_registers(self._REG_BOOST_DURATION, count=1, device_id=config.TRACER_SLAVE_ID)
-        self._orig_boost_duration = rd.registers[0] if not rd.isError() else 120
+        rd_regs = [] if rd.isError() else list(getattr(rd, "registers", None) or [])
+        self._orig_boost_duration = rd_regs[0] if rd_regs else 120
 
         logger.info("Tracer connected on %s  boost=%.2fV float=%.2fV batttype=%d boost_duration=%dmin",
                     config.TRACER_PORT,
@@ -304,13 +307,98 @@ class TracerModbus:
             self._c.close()
 
 
-def create_tracer():
-    """実機接続を試み、失敗したらモックを返す。"""
+def _open_real(attempts: int = 2):
+    """実機への接続を試す。失敗したら None。初期化の取りこぼしに備えて読み直す。"""
     if not os.path.exists(config.TRACER_PORT):
-        logger.warning("%s not found → mock mode", config.TRACER_PORT)
-        return TracerMock()
-    try:
-        return TracerModbus()
-    except Exception as e:
-        logger.warning("Tracer init failed (%s) → mock mode", e)
-        return TracerMock()
+        logger.warning("%s not found", config.TRACER_PORT)
+        return None
+    last = None
+    for i in range(attempts):
+        try:
+            return TracerModbus()
+        except Exception as e:
+            last = e
+            if i + 1 < attempts:
+                time.sleep(1.0)
+    logger.warning("Tracer init failed (%s)", last)
+    return None
+
+
+class TracerAuto:
+    """実機とモックを自動で切り替える。
+
+    - モックの間は RECONNECT_SEC ごとに実機への再接続を試す。
+    - 実機の読み取りが FAIL_LIMIT 回続けて失敗したら、ポートを開き直す。
+      開き直せなければモックに切り替え、以後は定期的に再接続を試す。
+    """
+
+    def __init__(self):
+        self.RECONNECT_SEC = getattr(config, "TRACER_RECONNECT_SEC", 60)
+        self.FAIL_LIMIT = getattr(config, "TRACER_FAIL_LIMIT", 30)
+        self._lock = threading.RLock()
+        self._fails = 0
+        self._last_try = time.monotonic()
+        real = _open_real()
+        if real is None:
+            logger.warning("Tracer → mock mode (retry every %ds)", self.RECONNECT_SEC)
+        self._t = real if real is not None else TracerMock()
+
+    @property
+    def is_mock(self) -> bool:
+        return isinstance(self._t, TracerMock)
+
+    def _try_reconnect(self):
+        self._last_try = time.monotonic()
+        real = _open_real()
+        if real is not None:
+            stopped = getattr(self._t, "_stopped", False)
+            self._t = real
+            self._fails = 0
+            logger.info("Tracer reconnected → live mode")
+            if stopped:
+                real.stop_charging()
+
+    def _drop_real(self):
+        old = self._t
+        try:
+            old._c.close()
+        except Exception:
+            pass
+        mock = TracerMock()
+        mock._stopped = getattr(old, "_stopped", False)
+        self._t = mock
+        self._fails = 0
+        logger.warning("Tracer not responding → mock mode (retry every %ds)", self.RECONNECT_SEC)
+
+    def read_all(self) -> dict:
+        with self._lock:
+            if self.is_mock and time.monotonic() - self._last_try >= self.RECONNECT_SEC:
+                self._try_reconnect()
+            try:
+                data = self._t.read_all()
+            except Exception:
+                if not self.is_mock:
+                    self._fails += 1
+                    if self._fails >= self.FAIL_LIMIT:
+                        self._drop_real()
+                        self._try_reconnect()
+                raise
+            self._fails = 0
+            return data
+
+    def stop_charging(self, *a, **kw):
+        with self._lock:
+            return self._t.stop_charging(*a, **kw)
+
+    def resume_charging(self, *a, **kw):
+        with self._lock:
+            return self._t.resume_charging(*a, **kw)
+
+    def close(self):
+        with self._lock:
+            self._t.close()
+
+
+def create_tracer():
+    """実機接続を試み、だめならモックで動きながら定期的に再接続を試す。"""
+    return TracerAuto()
