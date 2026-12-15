@@ -6,6 +6,7 @@
 
 ドライブ上の配置（フォルダ名は config.DUET_DRIVE_ROOT、既定 "cariot"）:
   cariot/latest.json              最新の状態（電力・GPS・最新画像のID）
+  cariot/summary.json             ダッシュボード用の集計（1時間ごと、tools/duet_analyze.py と同じ形）
   cariot/batches/<YYYYMMDD-HHMMSS>.jsonl   当日分の送信バッチ（1行1レコード）
   cariot/days/<YYYY-MM-DD>.jsonl  前日分をまとめた日ファイル（翌日0:10に作り、当日バッチは消す）
   cariot/images/<YYYY-MM-DD>/<HHMM>.jpg    カメラ画像
@@ -38,6 +39,8 @@ ROOT_NAME = getattr(config, "DUET_DRIVE_ROOT", "cariot")
 SYNC_INTERVAL_S = getattr(config, "DUET_SYNC_INTERVAL_S", 900)     # 15分ごと
 IMAGE_INTERVAL_S = getattr(config, "DUET_IMAGE_INTERVAL_S", 1800)  # 画像は30分ごと（0で送らない）
 IMAGE_KEEP_DAYS = getattr(config, "DUET_IMAGE_KEEP_DAYS", 30)
+SUMMARY_INTERVAL_S = getattr(config, "DUET_SUMMARY_INTERVAL_S", 3600)  # summary.json の送信間隔（0で送らない）
+SUMMARY_DAYS = getattr(config, "DUET_SUMMARY_DAYS", 60)
 LOCAL_DAY_DIR = getattr(config, "DUET_LOCAL_DAY_DIR", "/mnt/storage/duet_days")
 RCLONE_REMOTE = getattr(config, "DUET_RCLONE_REMOTE", "cariot")
 RCLONE_CONFIG = getattr(config, "DUET_RCLONE_CONFIG", "/home/pi/cariot/secrets/rclone.conf")
@@ -274,6 +277,42 @@ def sync_once(get_live_status=None, get_snapshot=None):
     latest["image"] = img_state.get("latest")
     latest["events"] = duet_store.list_events(10)
     _put_named(f"{root}/latest.json", json.dumps(latest, ensure_ascii=False).encode())
+    put_summary()
+
+
+def build_summary(now_ts=None):
+    """手元の日ファイル（直近 SUMMARY_DAYS 日）から、ダッシュボード用の集計を作る。"""
+    import sys
+    tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import duet_analyze
+    if not os.path.isdir(LOCAL_DAY_DIR):
+        return None
+    cutoff = (datetime.now() - timedelta(days=SUMMARY_DAYS)).strftime("%Y-%m-%d")
+    files = [os.path.join(LOCAL_DAY_DIR, f) for f in sorted(os.listdir(LOCAL_DAY_DIR))
+             if f.endswith(".jsonl") and f[:-6] >= cutoff]
+    if not files:
+        return None
+    return duet_analyze.summarize(duet_analyze.load_records(files), now_ts or time.time())
+
+
+def put_summary(force=False):
+    """summary.json を SUMMARY_INTERVAL_S ごとに送る。失敗しても同期は止めない。"""
+    if SUMMARY_INTERVAL_S <= 0:
+        return
+    last = duet_store.get_state("summary_last", 0)
+    if not force and time.time() - last < SUMMARY_INTERVAL_S:
+        return
+    try:
+        s = build_summary()
+        if s is None:
+            return
+        _put_named(f"{ROOT_NAME}/summary.json",
+                   json.dumps(s, ensure_ascii=False, separators=(",", ":")).encode())
+        duet_store.set_state("summary_last", time.time())
+    except Exception as e:
+        logger.warning("drive_sync: summary.json を作れなかった: %s", e)
 
 
 def _append_local_day(records):
