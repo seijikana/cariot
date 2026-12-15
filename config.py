@@ -127,6 +127,8 @@ AP_WAIT_SEC = 60             # 未接続からAPモード起動までの秒数
 DUET_RCLONE_REMOTE      = "cariot"   # rclone.conf のリモート名（drive, scope=drive.file）
 DUET_RCLONE_CONFIG      = "/home/pi/cariot/secrets/rclone.conf"  # これがあれば rclone で送る（優先）
 DUET_RCLONE_BIN         = "/home/pi/cariot/bin/rclone"  # rclone 本体（sudo不要で置ける）。無ければ PATH の rclone
+DUET_RCLONE_GAP_SEC     = 3.0    # rclone 呼び出しの間隔（秒）。共用クライアントの上限対策
+DUET_RCLONE_QUOTA_WAIT_SEC = 30.0  # 上限に当たったときに待つ秒数（1回だけやり直す）
 DUET_DRIVE_SECRETS      = "/home/pi/cariot/secrets/drive_oauth.json"  # 無ければ送信しない
 DUET_DRIVE_ROOT         = "cariot"   # ドライブ上のフォルダ名
 DUET_SYNC_INTERVAL_S    = 900        # 送信間隔（秒）

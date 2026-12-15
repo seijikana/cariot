@@ -126,10 +126,26 @@ class TracerModbus:
         return v - 65536 if v > 32767 else v
 
     def _ri(self, addr: int, count: int) -> list:
-        r = self._c.read_input_registers(addr, count=count, device_id=config.TRACER_SLAVE_ID)
-        if r.isError():
-            raise IOError(f"Modbus read_input_registers error @ 0x{addr:04X}")
-        return r.registers
+        # USBの取りこぼしなどで応答のレジスタ数が足りないことがある。
+        # そのまま使うと IndexError になるので、受信バッファを捨てて1回だけ読み直す。
+        regs = []
+        for _ in range(2):
+            r = self._c.read_input_registers(addr, count=count, device_id=config.TRACER_SLAVE_ID)
+            if r.isError():
+                raise IOError(f"Modbus read_input_registers error @ 0x{addr:04X}")
+            regs = list(getattr(r, "registers", None) or [])
+            if len(regs) >= count:
+                return regs[:count]
+            self._flush_input()
+        raise IOError(f"Modbus short response @ 0x{addr:04X}: {len(regs)}/{count} registers")
+
+    def _flush_input(self):
+        try:
+            sock = getattr(self._c, "socket", None)
+            if sock is not None and hasattr(sock, "reset_input_buffer"):
+                sock.reset_input_buffer()
+        except Exception:
+            pass
 
     def read_all(self) -> dict:
         with self._lock:

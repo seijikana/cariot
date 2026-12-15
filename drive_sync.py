@@ -145,13 +145,34 @@ def _put_named(path: str, data: bytes, mime="application/json"):
 
 
 # ---------------------------------------------------------------- rclone 経由
+# rclone の共用クライアントは、全利用者で1分あたりの上限を分け合っている。
+# 呼び出しの間を少しあけ、上限に当たったら少し待って1回だけやり直す。
+RCLONE_GAP_SEC = float(getattr(config, "DUET_RCLONE_GAP_SEC", 3.0))
+RCLONE_QUOTA_WAIT_SEC = float(getattr(config, "DUET_RCLONE_QUOTA_WAIT_SEC", 30.0))
+_QUOTA_WORDS = ("rateLimitExceeded", "userRateLimitExceeded", "Quota exceeded", "quotaExceeded")
+_last_call = {"t": 0.0}
+
+
 def _rclone(*args, data: bytes = None, timeout=300) -> bytes:
     cmd = [_rclone_bin(), "--config", RCLONE_CONFIG, "--retries", "1", "--low-level-retries", "3",
            "--contimeout", "30s", "--timeout", "120s", *args]
-    r = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
-    if r.returncode != 0:
-        raise RuntimeError(f"rclone {args[0]} failed: {r.stderr.decode(errors='replace')[-200:]}")
-    return r.stdout
+    for attempt in (1, 2):
+        wait = _last_call["t"] + RCLONE_GAP_SEC - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            r = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
+        finally:
+            _last_call["t"] = time.monotonic()
+        if r.returncode == 0:
+            return r.stdout
+        err = r.stderr.decode(errors="replace")
+        if attempt == 1 and any(w in err for w in _QUOTA_WORDS):
+            logger.warning("drive_sync: rclone %s が上限に当たったので %.0f 秒待ってやり直す",
+                        args[0], RCLONE_QUOTA_WAIT_SEC)
+            time.sleep(RCLONE_QUOTA_WAIT_SEC)
+            continue
+        raise RuntimeError(f"rclone {args[0]} failed: {err[-200:]}")
 
 
 def _rclone_bin() -> str:
