@@ -107,3 +107,29 @@ assert "cariot:cariot/images/2000-01-01/1200.jpg" not in store, "古い画像フ
 assert any("/images/" in k for k in store), "新しい画像は残す"
 
 print("pi sync tests OK")
+
+
+# ---- rclone の間隔と上限時のやり直し（subprocess を差し替えて確認）
+import importlib, types
+ds = importlib.reload(drive_sync)
+ds.RCLONE_GAP_SEC = 0.05
+ds.RCLONE_QUOTA_WAIT_SEC = 0.01
+calls = []
+def fake_run(cmd, input=None, capture_output=True, timeout=None):
+    calls.append(time.monotonic())
+    if len(calls) == 1:
+        return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"googleapi: Error 403: Quota exceeded for quota metric 'Queries'")
+    return types.SimpleNamespace(returncode=0, stdout=b"ok", stderr=b"")
+ds.subprocess.run = fake_run
+assert ds._rclone("lsf", "cariot:cariot") == b"ok", "上限に当たったら1回やり直して成功"
+assert len(calls) == 2
+assert ds._rclone("lsf", "cariot:cariot") == b"ok"
+assert calls[2] - calls[1] >= 0.045, "呼び出しの間隔があく"
+def fail_run(cmd, input=None, capture_output=True, timeout=None):
+    return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"directory not found")
+ds.subprocess.run = fail_run
+try:
+    ds._rclone("lsf", "cariot:x"); raise AssertionError("上限以外の失敗はやり直さず例外")
+except RuntimeError:
+    pass
+print("rclone pacing tests OK")
