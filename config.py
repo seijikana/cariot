@@ -108,6 +108,8 @@ WEBUI_PASSWORD = "changeme"   # 要変更
 # データ更新間隔
 POLLING_INTERVAL_SEC = 30    # ダッシュボード自動更新間隔（秒）
 TRACER_POLL_SEC      = 10    # Tracerデータ収集間隔（秒）- Modbus読み取りのみ、EEPROM無影響
+TRACER_RECONNECT_SEC = 60    # モック中に実機への再接続を試す間隔（秒）
+TRACER_FAIL_LIMIT    = 30    # 実機の読み取りがこの回数続けて失敗したらポートを開き直す
 DATA_COLLECT_SEC     = 60    # SQLiteログ記録間隔（秒）
 
 # 電力履歴 SQLite DB（SDカード上）
