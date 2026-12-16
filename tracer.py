@@ -184,7 +184,9 @@ class TracerModbus:
             "load_current": load_a,
             "load_power":   load_w,
             "bat_temp":     round(self._s16(r2[4]) * 0.01, 1),
-            "bat_soc":      r3[0],   # 0-100 (%)
+            # 0x311A は 0-100(%) のはず。範囲外（電圧らしき1309など）は信用せず None にする
+            "bat_soc":      r3[0] if 0 <= r3[0] <= 100 else None,
+            "bat_soc_raw":  r3[0],
             "charge_status": _CHARGE_LABEL.get(charge_bits, f"0x{charge_bits:X}"),
             "bat_status":   r4[0],
             "charge_stopped": self._stopped,
